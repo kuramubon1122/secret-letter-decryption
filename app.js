@@ -1,4 +1,4 @@
-import { openLetter, normalizeCipherInput, WAX_COLORS } from './crypto.js';
+import { openLetter, normalizeCipherInput, isShortCloudToken, WAX_COLORS } from './crypto.js';
 
 const STORAGE_PASSPHRASE = 'secret-letter:passphrase';
 const STORAGE_SOUND = 'secret-letter:sound-enabled';
@@ -23,6 +23,7 @@ const cipherInput = document.getElementById('cipher-input');
 const hashLoadedBadge = document.getElementById('hash-loaded-badge');
 const openError = document.getElementById('open-error');
 const openBtn = document.getElementById('open-btn');
+const openBtnLabel = openBtn.querySelector('span:last-child');
 
 const breakSealBtn = document.getElementById('break-seal-btn');
 const waxImgLeft = document.getElementById('wax-img-left');
@@ -141,7 +142,7 @@ function loadFromUrlHash() {
   const rawHash = window.location.hash;
   if (!rawHash || rawHash.length <= 1) return false;
   const token = normalizeCipherInput(rawHash);
-  if (token.startsWith('ROSE2.') || token.startsWith('ROSE1.')) {
+  if (token.startsWith('ROSE3.') || token.startsWith('ROSE2.') || token.startsWith('ROSE1.')) {
     cipherInput.value = token;
     hashLoadedBadge.hidden = false;
     syncAria(cipherInput);
@@ -548,6 +549,9 @@ async function handleOpenSubmit(event) {
 
   isDecrypting = true;
   openBtn.disabled = true;
+  if (openBtnLabel) {
+    openBtnLabel.textContent = isShortCloudToken(cipher) ? '読み込み中…' : '復号中…';
+  }
 
   let letter;
   try {
@@ -555,12 +559,15 @@ async function handleOpenSubmit(event) {
   } catch (err) {
     isDecrypting = false;
     openBtn.disabled = false;
+    if (openBtnLabel) openBtnLabel.textContent = '開封する';
     openError.textContent = err?.message || '封を開けませんでした。';
     openError.hidden = false;
     nudgeErrorCard();
     announce(openError.textContent);
     return;
   }
+
+  if (openBtnLabel) openBtnLabel.textContent = '開封する';
 
   pendingLetter = letter;
   applyLetterVisualStyle(letter);
