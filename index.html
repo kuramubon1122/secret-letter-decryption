@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="合言葉を使って、バラのシーリングワックス付き白封筒で届いた暗号文を開封するサイト。">
+  <meta name="description" content="合言葉を使って、バラのシーリングワックス付き白封筒で届いた暗号レターや写真を開封するサイト。">
   <title>開封 — バラのシーリング付き暗号レター</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500&family=Shippori+Mincho:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
-<body>
+<body data-wax="crimson" data-theme="classic">
   <div class="desk-texture" aria-hidden="true"></div>
   <div class="desk-vignette" aria-hidden="true"></div>
 
@@ -37,7 +37,7 @@
           <path d="m22 9-6 6"/>
           <path d="m16 9 6 6"/>
         </svg>
-        <span class="sound-label">音</span>
+        <span class="sound-label">効果音</span>
       </button>
     </div>
   </header>
@@ -49,16 +49,15 @@
       <div id="open-stage" class="open-stage" data-phase="input">
         <div class="stage-envelope-shadow" aria-hidden="true"></div>
 
-        <!-- White Cotton Envelope Opening Stage -->
-        <div id="envelope" class="envelope" aria-hidden="true">
-          <!-- Back exterior + blush-ivory inner liner -->
-          <div class="env-back">
+        <!-- Interactive White Cotton Envelope Stage -->
+        <div id="envelope" class="envelope">
+          <div class="env-back" aria-hidden="true">
             <div class="env-liner"></div>
             <div class="env-inner-grain"></div>
           </div>
 
-          <!-- Pocket slot from which the letter rises UP smoothly -->
-          <div class="env-pocket-clip">
+          <!-- Rising Themed Letter Sheet -->
+          <div class="env-pocket-clip" aria-hidden="true">
             <div id="rising-letter" class="rising-letter">
               <div class="rising-letter-inner">
                 <div class="rising-letter-kicker">ひらいた手紙</div>
@@ -68,35 +67,47 @@
             </div>
           </div>
 
-          <!-- Front white cotton flaps -->
-          <div class="env-front">
+          <div class="env-front" aria-hidden="true">
             <div class="env-flap-left"></div>
             <div class="env-flap-right"></div>
             <div class="env-flap-bottom"></div>
             <div class="env-crease-overlay"></div>
           </div>
 
-          <!-- Soft shadow under closed flap (fades away as flap opens) -->
-          <div class="env-flap-shadow"></div>
+          <div class="env-flap-shadow" aria-hidden="true"></div>
 
-          <!-- Pointed Top Flap (starts closed 0deg, flips open 174deg in 3D!) -->
-          <div class="env-flap-top-wrap">
+          <div class="env-flap-top-wrap" aria-hidden="true">
             <div class="env-flap-top">
               <div class="env-flap-top-inner"></div>
               <div class="env-flap-top-outer"></div>
             </div>
           </div>
 
-          <!-- Realistic Crimson Rose Wax Seal splitting along an organic crack -->
+          <!-- Interactive Rose Wax Seal: User taps/clicks directly to break the seal! -->
           <div class="wax-seal-anchor">
-            <div class="wax-crack-flash"></div>
-            <div class="wax-half wax-half-left">
-              <img src="./assets/images/rose-wax-seal.png" alt="" class="wax-seal-img" width="160" height="160" draggable="false">
-            </div>
-            <div class="wax-half wax-half-right">
-              <img src="./assets/images/rose-wax-seal.png" alt="" class="wax-seal-img" width="160" height="160" draggable="false">
-            </div>
+            <div class="wax-pulse-ring" aria-hidden="true"></div>
+            <div class="wax-crack-flash" aria-hidden="true"></div>
+            <button
+              type="button"
+              id="break-seal-btn"
+              class="wax-seal-btn"
+              aria-label="バラの封を切って手紙を開く"
+              disabled
+            >
+              <span class="wax-half wax-half-left" aria-hidden="true">
+                <img id="wax-img-left" src="./assets/images/wax-crimson.png" alt="" class="wax-seal-img" width="160" height="160" draggable="false">
+              </span>
+              <span class="wax-half wax-half-right" aria-hidden="true">
+                <img id="wax-img-right" src="./assets/images/wax-crimson.png" alt="" class="wax-seal-img" width="160" height="160" draggable="false">
+              </span>
+            </button>
           </div>
+        </div>
+
+        <!-- Prompt shown beneath the closed white envelope waiting for the user's tap -->
+        <div id="tap-prompt" class="tap-prompt" hidden>
+          <p id="tap-sender-note" class="tap-sender-note" hidden></p>
+          <p class="tap-instruction">バラの封をタップして開く</p>
         </div>
 
         <!-- Input Form Card -->
@@ -154,14 +165,17 @@
           <hr class="stationery-divider" aria-hidden="true">
 
           <div class="field-group field-body">
-            <label for="cipher-input">開封したいメッセージ</label>
+            <div class="field-label-row">
+              <label for="cipher-input">開封したいメッセージ</label>
+              <span id="hash-loaded-badge" class="hash-loaded-badge" hidden>リンクから読込済み</span>
+            </div>
             <textarea
               id="cipher-input"
               name="cipherInput"
-              rows="5"
+              rows="4"
               required
               spellcheck="false"
-              placeholder="届いた暗号文（ROSE1. で始まる文章）を貼り付けてください"
+              placeholder="届いた暗号文（ROSE2. / ROSE1.）または開封リンクを貼り付けてください"
               data-error="cipher-input-error"
             ></textarea>
             <div id="cipher-input-error" class="error-msg">
@@ -184,16 +198,30 @@
           </div>
         </form>
 
-        <!-- Revealed Stationery Letter Card -->
+        <!-- Revealed Stationery Letter Card (matches sender's chosen theme + ink bloom + Polaroid photo) -->
         <article id="opened-letter" class="letter-card opened-card" aria-labelledby="opened-heading" hidden>
           <div class="letter-border" aria-hidden="true"></div>
+          <div class="botanical-corners" aria-hidden="true"></div>
+
           <header class="opened-header">
             <span class="opened-ornament" aria-hidden="true"></span>
             <h3 id="opened-heading" class="opened-title" tabindex="-1">ひらいた手紙</h3>
             <span class="opened-ornament" aria-hidden="true"></span>
           </header>
 
+          <time id="opened-date" class="opened-date" hidden></time>
+
           <div id="opened-text" class="opened-text"></div>
+
+          <!-- Encrypted Polaroid Photo Frame (shown only when photo was attached) -->
+          <figure id="opened-photo-wrap" class="polaroid-wrap" hidden>
+            <button type="button" id="photo-zoom-btn" class="polaroid-btn" aria-label="同封写真を拡大表示する">
+              <img id="opened-photo" class="polaroid-img" src="" alt="手紙に同封された写真">
+              <span class="polaroid-caption">同封された写真（タップで拡大）</span>
+            </button>
+          </figure>
+
+          <p id="opened-sender" class="opened-sender" hidden></p>
 
           <div class="opened-footer">
             <button type="button" id="another-btn" class="secondary-btn">別の手紙を開封する</button>
@@ -204,10 +232,18 @@
   </main>
 
   <footer class="site-footer">
-    <p>本文の復号はブラウザ内（Web Crypto API）で完結します。</p>
+    <p>本文・差出人・封緘日時・同封写真の復号はブラウザ内（Web Crypto API）で完結します。</p>
   </footer>
 
-  <!-- Hidden audio elements (works on both HTTP and file://) -->
+  <!-- Light-dismiss Native Modal Dialog for Attached Photo Zoom -->
+  <dialog id="photo-dialog" class="photo-dialog" closedby="any" aria-labelledby="photo-dialog-title">
+    <div class="photo-dialog-inner">
+      <h2 id="photo-dialog-title" class="visually-hidden">同封された写真の拡大表示</h2>
+      <img id="photo-dialog-img" class="photo-dialog-img" src="" alt="手紙に同封された写真">
+      <button type="button" id="photo-dialog-close" class="photo-dialog-close">閉じる</button>
+    </div>
+  </dialog>
+
   <audio id="audio-open-full" preload="auto" src="./assets/audio/open-sequence.mp3"></audio>
   <audio id="audio-open-short" preload="auto" src="./assets/audio/open-short.mp3"></audio>
 
