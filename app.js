@@ -1,4 +1,10 @@
-import { openLetter, normalizeCipherInput, isShortCloudToken, WAX_COLORS } from './crypto.js';
+import {
+  openLetter,
+  normalizeCipherInput,
+  isShortCloudToken,
+  resolveCipherToken,
+  WAX_COLORS,
+} from './crypto.js';
 
 const STORAGE_PASSPHRASE = 'secret-letter:passphrase';
 const STORAGE_SOUND = 'secret-letter:sound-enabled';
@@ -14,6 +20,7 @@ const TIMING = {
 // Elements
 const soundToggle = document.getElementById('sound-toggle');
 const openStage = document.getElementById('open-stage');
+const envelopeEl = document.getElementById('envelope');
 const openForm = document.getElementById('open-form');
 const passphraseInput = document.getElementById('passphrase');
 const togglePassphraseBtn = document.getElementById('toggle-passphrase');
@@ -30,6 +37,13 @@ const waxImgLeft = document.getElementById('wax-img-left');
 const waxImgRight = document.getElementById('wax-img-right');
 const tapPrompt = document.getElementById('tap-prompt');
 const tapSenderNote = document.getElementById('tap-sender-note');
+const tapStatusNote = document.getElementById('tap-status-note');
+const tapInstruction = document.getElementById('tap-instruction');
+const envelopePassphraseBox = document.getElementById('envelope-passphrase-box');
+const envelopePassphraseInput = document.getElementById('envelope-passphrase');
+const toggleEnvelopePassphraseBtn = document.getElementById('toggle-envelope-passphrase');
+const envelopeError = document.getElementById('envelope-error');
+const switchToManualBtn = document.getElementById('switch-to-manual-btn');
 const risingLetterPreview = document.getElementById('rising-letter-preview');
 
 const openedLetter = document.getElementById('opened-letter');
@@ -54,8 +68,15 @@ const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 let activeTimers = [];
 let isDecrypting = false;
 let soundEnabled = true;
-let pendingLetter = null;
+
+// Envelope state
+let pendingLetter = null;       // Already-decrypted letter ready to crack open immediately
+let pendingToken = '';          // Token loaded directly from URL hash (before decrypt)
+let prefetchedPromise = null;   // Background ROSE3 -> ROSE2 resolution promise
+let prefetchedError = null;     // Fatal fetch/expiry error if ROSE3 failed
+let autoDecryptPromise = null;  // Background auto-decrypt promise when opened via URL with saved passphrase
 let currentPhotoUrl = null;
+let loadGeneration = 0;         // Prevents stale async callbacks after switching screens
 
 // =========================================================
 // Safe localStorage helpers
@@ -124,7 +145,7 @@ function stopAudio() {
 }
 
 // =========================================================
-// Passphrase persistence + URL Fragment Auto-Loader
+// Passphrase persistence (synced across manual & envelope inputs)
 // =========================================================
 function syncSavedPassphraseUI() {
   const hasValue = passphraseInput.value.length > 0;
@@ -138,37 +159,58 @@ function persistPassphrase(value) {
   syncSavedPassphraseUI();
 }
 
-function loadFromUrlHash() {
+function setAllPassphrases(value) {
+  passphraseInput.value = value;
+  envelopePassphraseInput.value = value;
+  persistPassphrase(value);
+}
+
+function bindVisibilityToggle(inputEl, btnEl) {
+  btnEl.addEventListener('click', () => {
+    const show = inputEl.type === 'password';
+    inputEl.type = show ? 'text' : 'password';
+    btnEl.setAttribute('aria-pressed', String(show));
+    btnEl.setAttribute('aria-label', show ? '合言葉を隠す' : '合言葉を表示する');
+  });
+}
+
+function extractSupportedHashToken() {
   const rawHash = window.location.hash;
-  if (!rawHash || rawHash.length <= 1) return false;
+  if (!rawHash || rawHash.length <= 1) return '';
   const token = normalizeCipherInput(rawHash);
   if (token.startsWith('ROSE3.') || token.startsWith('ROSE2.') || token.startsWith('ROSE1.')) {
-    cipherInput.value = token;
-    hashLoadedBadge.hidden = false;
-    syncAria(cipherInput);
-    return true;
+    return token;
   }
-  return false;
+  return '';
 }
 
 function initInputs() {
   const stored = storageGet(STORAGE_PASSPHRASE);
-  if (stored) passphraseInput.value = stored;
+  if (stored) {
+    passphraseInput.value = stored;
+    envelopePassphraseInput.value = stored;
+  }
   syncSavedPassphraseUI();
 
-  const loadedFromHash = loadFromUrlHash();
-  if (loadedFromHash) {
-    announce('開封リンクから暗号文を自動で読み込みました。');
-  }
-
-  window.addEventListener('hashchange', () => {
-    if (openStage.dataset.phase === 'input' && loadFromUrlHash()) {
-      announce('開封リンクから暗号文を読み込みました。');
-    }
+  passphraseInput.addEventListener('input', () => {
+    envelopePassphraseInput.value = passphraseInput.value;
+    persistPassphrase(passphraseInput.value);
   });
 
-  passphraseInput.addEventListener('input', () => {
-    persistPassphrase(passphraseInput.value);
+  envelopePassphraseInput.addEventListener('input', () => {
+    passphraseInput.value = envelopePassphraseInput.value;
+    persistPassphrase(envelopePassphraseInput.value);
+    autoDecryptPromise = null;
+    envelopeError.hidden = true;
+    if (tapInstruction) tapInstruction.hidden = false;
+  });
+
+  envelopePassphraseInput.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      handleBreakSealTap();
+    }
   });
 
   cipherInput.addEventListener('input', () => {
@@ -176,23 +218,14 @@ function initInputs() {
   });
 
   clearPassphraseBtn.addEventListener('click', () => {
-    passphraseInput.value = '';
-    storageRemove(STORAGE_PASSPHRASE);
-    syncSavedPassphraseUI();
+    setAllPassphrases('');
     syncAria(passphraseInput);
     announce('端末に保存されていた合言葉を消去しました。');
     passphraseInput.focus();
   });
 
-  togglePassphraseBtn.addEventListener('click', () => {
-    const show = passphraseInput.type === 'password';
-    passphraseInput.type = show ? 'text' : 'password';
-    togglePassphraseBtn.setAttribute('aria-pressed', String(show));
-    togglePassphraseBtn.setAttribute(
-      'aria-label',
-      show ? '合言葉を隠す' : '合言葉を表示する',
-    );
-  });
+  bindVisibilityToggle(passphraseInput, togglePassphraseBtn);
+  bindVisibilityToggle(envelopePassphraseInput, toggleEnvelopePassphraseBtn);
 }
 
 // =========================================================
@@ -407,7 +440,6 @@ function initPhotoDialog() {
     closePhotoDialog();
   });
 
-  // Fallback for browsers without closedby="any" (e.g. Safari)
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     photoDialog.addEventListener('click', (event) => {
       if (event.target !== photoDialog) return;
@@ -424,7 +456,7 @@ function initPhotoDialog() {
 }
 
 // =========================================================
-// Rendering the Decrypted Letter (Ink-Blooming Lines + Meta + Polaroid)
+// Rendering the Decrypted Letter
 // =========================================================
 function formatJapaneseDateTime(ms) {
   try {
@@ -502,8 +534,15 @@ function applyLetterVisualStyle(letter) {
   waxImgRight.src = waxInfo.image;
 }
 
+function resetVisualStyle() {
+  document.body.dataset.wax = 'crimson';
+  document.body.dataset.theme = 'classic';
+  waxImgLeft.src = WAX_COLORS[0].image;
+  waxImgRight.src = WAX_COLORS[0].image;
+}
+
 // =========================================================
-// 2-Stage Interactive Opening Choreography
+// Opening Choreography Helpers
 // =========================================================
 function clearTimers() {
   for (const id of activeTimers) clearTimeout(id);
@@ -514,14 +553,188 @@ function schedule(fn, ms) {
   activeTimers.push(setTimeout(fn, ms));
 }
 
-function nudgeErrorCard() {
-  if (reducedMotionQuery.matches) return;
-  openForm.classList.remove('shake');
-  void openForm.offsetWidth;
-  openForm.classList.add('shake');
+function nudgeElement(el) {
+  if (reducedMotionQuery.matches || !el) return;
+  el.classList.remove('shake');
+  void el.offsetWidth;
+  el.classList.add('shake');
 }
 
-// Stage 1 -> Stage 2: Decrypt and present the closed white envelope waiting for the recipient's tap!
+function showEnvelopeError(message) {
+  envelopeError.textContent = message;
+  envelopeError.hidden = false;
+  envelopePassphraseBox.hidden = false;
+  nudgeElement(envelopeEl);
+  announce(message);
+}
+
+function enterUnlockedReadyState(letter) {
+  pendingLetter = letter;
+  applyLetterVisualStyle(letter);
+  risingLetterPreview.textContent = letter.body.slice(0, 120);
+  openedLetter.hidden = true;
+
+  if (letter.sender) {
+    tapSenderNote.textContent = `${letter.sender} さんからの手紙`;
+    tapSenderNote.hidden = false;
+  } else {
+    tapSenderNote.textContent = '秘密の手紙が届いています';
+    tapSenderNote.hidden = false;
+  }
+
+  tapStatusNote.hidden = true;
+  envelopeError.hidden = true;
+  envelopePassphraseBox.hidden = true;
+  tapInstruction.textContent = 'バラの封をタップして開く';
+  tapInstruction.hidden = false;
+  tapPrompt.hidden = false;
+
+  openStage.dataset.phase = 'ready';
+  breakSealBtn.disabled = false;
+
+  requestAnimationFrame(() => {
+    breakSealBtn.focus({ preventScroll: true });
+  });
+}
+
+function playCrackAndReveal(letter) {
+  breakSealBtn.disabled = true;
+  tapPrompt.hidden = true;
+  clearTimers();
+
+  applyLetterVisualStyle(letter);
+  risingLetterPreview.textContent = letter.body.slice(0, 120);
+  populateOpenedCard(letter);
+
+  if (navigator.vibrate) {
+    navigator.vibrate([16, 32, 12]);
+  }
+
+  const reduced = reducedMotionQuery.matches;
+  playAudio(reduced ? audioOpenShort : audioOpenFull);
+
+  if (!reduced) {
+    openStage.dataset.phase = 'breaking';
+    schedule(() => { openStage.dataset.phase = 'opening'; }, TIMING.OPEN_AT);
+    schedule(() => { openStage.dataset.phase = 'rising'; }, TIMING.RISE_AT);
+  }
+
+  schedule(() => {
+    openStage.dataset.phase = 'opened';
+    openedLetter.hidden = false;
+    openedTitle.focus({ preventScroll: true });
+    announce('手紙の封を開きました。');
+  }, reduced ? TIMING.REDUCED_OPENED_AT : TIMING.OPENED_AT);
+}
+
+// =========================================================
+// Direct URL Arrival Mode (Starts on Closed White Envelope — NO "開封する" button!)
+// =========================================================
+function startDirectEnvelopeFromToken(token) {
+  const gen = ++loadGeneration;
+  clearTimers();
+  stopAudio();
+  revokePhotoUrl();
+  resetVisualStyle();
+
+  pendingLetter = null;
+  pendingToken = token;
+  prefetchedError = null;
+  autoDecryptPromise = null;
+  isDecrypting = false;
+
+  // Keep manual textarea synced in case user peeks or inspects, without showing input form
+  cipherInput.value = token;
+  hashLoadedBadge.hidden = false;
+  openedLetter.hidden = true;
+  openError.hidden = true;
+
+  // Immediately present the closed white cotton envelope screen
+  openStage.dataset.phase = 'ready';
+  breakSealBtn.disabled = false;
+  tapPrompt.hidden = false;
+  tapSenderNote.textContent = '秘密の手紙が届いています';
+  tapSenderNote.hidden = false;
+  envelopeError.hidden = true;
+  tapInstruction.textContent = 'バラの封をタップして開く';
+  tapInstruction.hidden = false;
+
+  // Background pre-fetch for ROSE3 short links (instant tap later + early expiry detection)
+  prefetchedPromise = resolveCipherToken(token).catch((err) => {
+    if (gen === loadGeneration) {
+      prefetchedError = err;
+    }
+    throw err;
+  });
+
+  const savedPass = passphraseInput.value;
+  if (savedPass.trim().length > 0) {
+    // Attempt silent unlock with the device's saved passphrase right away!
+    envelopePassphraseBox.hidden = true;
+    tapStatusNote.textContent = isShortCloudToken(token) ? '手紙を読み込んでいます…' : '封筒を準備しています…';
+    tapStatusNote.hidden = false;
+
+    autoDecryptPromise = (async () => {
+      try {
+        const resolved = await prefetchedPromise;
+        if (gen !== loadGeneration) return null;
+        const letter = await openLetter(resolved, savedPass);
+        if (gen !== loadGeneration) return null;
+        enterUnlockedReadyState(letter);
+        announce('白い封筒が届いています。バラの封をタップして開いてください。');
+        return letter;
+      } catch (err) {
+        if (gen !== loadGeneration) return null;
+        tapStatusNote.hidden = true;
+        if (prefetchedError) {
+          // Expired or unreachable short link
+          envelopePassphraseBox.hidden = false;
+          envelopePassphraseInput.disabled = true;
+          tapInstruction.hidden = true;
+          breakSealBtn.disabled = true;
+          showEnvelopeError(err?.message || '手紙を読み込めませんでした。');
+        } else {
+          // Saved passphrase didn't match this letter: show compact passphrase input under envelope
+          envelopePassphraseInput.disabled = false;
+          envelopePassphraseBox.hidden = false;
+          tapInstruction.textContent = '合言葉を入れて、バラの封をタップ';
+          showEnvelopeError('保存済みの合言葉と一致しませんでした。合言葉を入力してバラの封をタップしてください。');
+          envelopePassphraseInput.focus({ preventScroll: true });
+          envelopePassphraseInput.select();
+        }
+        return null;
+      } finally {
+        if (gen === loadGeneration) {
+          autoDecryptPromise = null;
+        }
+      }
+    })();
+  } else {
+    // First visit (no saved passphrase): stay on closed envelope with compact passphrase input
+    envelopePassphraseInput.disabled = false;
+    envelopePassphraseBox.hidden = false;
+    tapStatusNote.hidden = true;
+    tapInstruction.textContent = '合言葉を入れて、バラの封をタップ';
+
+    // Still surface expired/unreachable ROSE3 links immediately
+    prefetchedPromise.catch((err) => {
+      if (gen !== loadGeneration) return;
+      envelopePassphraseInput.disabled = true;
+      tapInstruction.hidden = true;
+      breakSealBtn.disabled = true;
+      showEnvelopeError(err?.message || '手紙を読み込めませんでした。');
+    });
+
+    requestAnimationFrame(() => {
+      envelopePassphraseInput.focus({ preventScroll: true });
+    });
+    announce('秘密の手紙が届いています。合言葉を入力してバラの封をタップしてください。');
+  }
+}
+
+// =========================================================
+// Manual Form Flow (when opened without URL fragment OR via "別の手紙を開く")
+// =========================================================
 async function handleOpenSubmit(event) {
   event.preventDefault();
   if (isDecrypting) return;
@@ -545,8 +758,9 @@ async function handleOpenSubmit(event) {
 
   const passphrase = passphraseInput.value;
   const cipher = cipherInput.value;
-  persistPassphrase(passphrase);
+  setAllPassphrases(passphrase);
 
+  const gen = ++loadGeneration;
   isDecrypting = true;
   openBtn.disabled = true;
   if (openBtnLabel) {
@@ -557,108 +771,143 @@ async function handleOpenSubmit(event) {
   try {
     letter = await openLetter(cipher, passphrase);
   } catch (err) {
+    if (gen !== loadGeneration) return;
     isDecrypting = false;
     openBtn.disabled = false;
     if (openBtnLabel) openBtnLabel.textContent = '開封する';
     openError.textContent = err?.message || '封を開けませんでした。';
     openError.hidden = false;
-    nudgeErrorCard();
+    nudgeElement(openForm);
     announce(openError.textContent);
     return;
   }
 
+  if (gen !== loadGeneration) return;
+  isDecrypting = false;
+  openBtn.disabled = false;
   if (openBtnLabel) openBtnLabel.textContent = '開封する';
 
-  pendingLetter = letter;
-  applyLetterVisualStyle(letter);
-  risingLetterPreview.textContent = letter.body.slice(0, 120);
-  openedLetter.hidden = true;
-
-  if (letter.sender) {
-    tapSenderNote.textContent = `${letter.sender} さんからの手紙`;
-    tapSenderNote.hidden = false;
-  } else {
-    tapSenderNote.hidden = true;
-    tapSenderNote.textContent = '';
-  }
-
-  // Transition to Stage 2: closed white envelope with sender's rose wax seal waiting to be tapped!
-  openStage.dataset.phase = 'ready';
-  breakSealBtn.disabled = false;
-  tapPrompt.hidden = false;
-  openBtn.disabled = false;
-  isDecrypting = false;
-
-  requestAnimationFrame(() => {
-    breakSealBtn.focus({ preventScroll: true });
-  });
+  pendingToken = '';
+  prefetchedPromise = null;
+  prefetchedError = null;
+  autoDecryptPromise = null;
+  enterUnlockedReadyState(letter);
   announce('白い封筒が届いています。バラの封をタップまたはEnterキーで開いてください。');
 }
 
-// Stage 2 -> Stage 3 -> Stage 4: Recipient taps the rose wax seal directly!
-function handleBreakSealTap() {
-  if (!pendingLetter || openStage.dataset.phase !== 'ready') return;
+// =========================================================
+// Tap on Rose Wax Seal (handles both pre-unlocked & passphrase-on-envelope modes!)
+// =========================================================
+async function handleBreakSealTap() {
+  if (openStage.dataset.phase !== 'ready' || isDecrypting) return;
 
+  // Case 1: Already decrypted -> crack open immediately on the tap gesture!
+  if (pendingLetter) {
+    playCrackAndReveal(pendingLetter);
+    return;
+  }
+
+  // Case 2: Auto-decrypt with saved passphrase is still running -> wait briefly & open!
+  if (autoDecryptPromise) {
+    isDecrypting = true;
+    breakSealBtn.disabled = true;
+    const letter = await autoDecryptPromise;
+    isDecrypting = false;
+    if (letter && openStage.dataset.phase === 'ready') {
+      playCrackAndReveal(letter);
+    } else if (openStage.dataset.phase === 'ready' && !prefetchedError) {
+      breakSealBtn.disabled = false;
+    }
+    return;
+  }
+
+  // Case 3: Opened via URL and user typed passphrase into #envelope-passphrase -> decrypt & crack open!
+  if (!pendingToken) return;
+  if (prefetchedError) {
+    showEnvelopeError(prefetchedError?.message || '手紙を読み込めませんでした。');
+    return;
+  }
+
+  const passphrase = envelopePassphraseInput.value;
+  if (!passphrase || passphrase.trim().length === 0) {
+    showEnvelopeError('合言葉を入力してから、バラの封をタップしてください。');
+    envelopePassphraseInput.focus();
+    return;
+  }
+
+  setAllPassphrases(passphrase);
+  envelopeError.hidden = true;
+  tapStatusNote.textContent = '封をほどいています…';
+  tapStatusNote.hidden = false;
+  isDecrypting = true;
   breakSealBtn.disabled = true;
-  tapPrompt.hidden = true;
-  clearTimers();
 
-  if (navigator.vibrate) {
-    navigator.vibrate([16, 32, 12]);
+  const gen = loadGeneration;
+  try {
+    const resolved = prefetchedPromise ? await prefetchedPromise : await resolveCipherToken(pendingToken);
+    if (gen !== loadGeneration) return;
+    const letter = await openLetter(resolved, passphrase);
+    if (gen !== loadGeneration) return;
+    isDecrypting = false;
+    tapStatusNote.hidden = true;
+    pendingLetter = letter;
+    playCrackAndReveal(letter);
+  } catch (err) {
+    if (gen !== loadGeneration) return;
+    isDecrypting = false;
+    tapStatusNote.hidden = true;
+    breakSealBtn.disabled = Boolean(prefetchedError);
+    showEnvelopeError(err?.message || '封を開けませんでした。合言葉をご確認のうえ再度お試しください。');
+    if (!prefetchedError) {
+      envelopePassphraseInput.focus();
+      envelopePassphraseInput.select();
+    }
   }
-
-  const reduced = reducedMotionQuery.matches;
-  const letter = pendingLetter;
-  populateOpenedCard(letter);
-
-  playAudio(reduced ? audioOpenShort : audioOpenFull);
-
-  if (!reduced) {
-    openStage.dataset.phase = 'breaking';
-    schedule(() => { openStage.dataset.phase = 'opening'; }, TIMING.OPEN_AT);
-    schedule(() => { openStage.dataset.phase = 'rising'; }, TIMING.RISE_AT);
-  }
-
-  schedule(() => {
-    openStage.dataset.phase = 'opened';
-    openedLetter.hidden = false;
-    openedTitle.focus({ preventScroll: true });
-    announce('手紙の封を開きました。');
-  }, reduced ? TIMING.REDUCED_OPENED_AT : TIMING.OPENED_AT);
 }
 
-function resetToInput() {
+// =========================================================
+// Switch to Manual Input Screen ("別の手紙を開く" / "別の手紙を開封する")
+// =========================================================
+function switchToManualInput() {
+  loadGeneration++;
   clearTimers();
   stopAudio();
   if (photoDialog.open) photoDialog.close();
   revokePhotoUrl();
+
   pendingLetter = null;
+  pendingToken = '';
+  prefetchedPromise = null;
+  prefetchedError = null;
+  autoDecryptPromise = null;
   isDecrypting = false;
+
   openBtn.disabled = false;
+  if (openBtnLabel) openBtnLabel.textContent = '開封する';
   breakSealBtn.disabled = true;
   tapPrompt.hidden = true;
+  tapStatusNote.hidden = true;
+  envelopePassphraseBox.hidden = true;
+  envelopePassphraseInput.disabled = false;
+  envelopeError.hidden = true;
   openedLetter.hidden = true;
   openedText.textContent = '';
   risingLetterPreview.textContent = '';
   openError.hidden = true;
   hashLoadedBadge.hidden = true;
 
-  // Clear URL fragment cleanly so reloading doesn't re-inject the old letter
   if (window.location.hash) {
     try {
       history.replaceState(null, '', window.location.pathname + window.location.search);
     } catch {}
   }
 
-  // Restore calm default styling
-  document.body.dataset.wax = 'crimson';
-  document.body.dataset.theme = 'classic';
-  waxImgLeft.src = WAX_COLORS[0].image;
-  waxImgRight.src = WAX_COLORS[0].image;
+  resetVisualStyle();
 
   const savedPass = passphraseInput.value;
   openForm.reset();
   passphraseInput.value = savedPass;
+  envelopePassphraseInput.value = savedPass;
   syncSavedPassphraseUI();
 
   openStage.dataset.phase = 'input';
@@ -667,6 +916,7 @@ function resetToInput() {
   dirtyState.delete(cipherInput);
   syncAria(cipherInput);
   cipherInput.focus();
+  announce('別の手紙を入力する画面へ切り替えました。');
 }
 
 function initKeyboardShortcuts() {
@@ -690,4 +940,18 @@ initKeyboardShortcuts();
 
 openForm.addEventListener('submit', handleOpenSubmit);
 breakSealBtn.addEventListener('click', handleBreakSealTap);
-anotherBtn.addEventListener('click', resetToInput);
+switchToManualBtn.addEventListener('click', switchToManualInput);
+anotherBtn.addEventListener('click', switchToManualInput);
+
+window.addEventListener('hashchange', () => {
+  const token = extractSupportedHashToken();
+  if (token) {
+    startDirectEnvelopeFromToken(token);
+  }
+});
+
+// Boot directly onto the tap-to-open white envelope when opened via a letter URL!
+const initialToken = extractSupportedHashToken();
+if (initialToken) {
+  startDirectEnvelopeFromToken(initialToken);
+}

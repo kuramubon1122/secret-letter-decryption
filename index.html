@@ -107,7 +107,48 @@
         <!-- Prompt shown beneath the closed white envelope waiting for the user's tap -->
         <div id="tap-prompt" class="tap-prompt" hidden>
           <p id="tap-sender-note" class="tap-sender-note" hidden></p>
-          <p class="tap-instruction">バラの封をタップして開く</p>
+          <p id="tap-status-note" class="tap-status-note" role="status" aria-live="polite" hidden></p>
+
+          <!-- Compact inline passphrase input shown ONLY when opened via URL without a matching saved passphrase -->
+          <div id="envelope-passphrase-box" class="envelope-passphrase-box" hidden>
+            <label for="envelope-passphrase" class="visually-hidden">合言葉</label>
+            <div class="passphrase-control envelope-passphrase-control">
+              <input
+                type="password"
+                id="envelope-passphrase"
+                name="envelopePassphrase"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="done"
+                placeholder="合言葉を入力してバラの封をタップ"
+              >
+              <button
+                type="button"
+                id="toggle-envelope-passphrase"
+                class="toggle-visibility-btn"
+                aria-pressed="false"
+                aria-label="合言葉を表示する"
+              >
+                <svg class="icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5-9.5-6.5-9.5-6.5Z"/>
+                  <circle cx="12" cy="12" r="2.75"/>
+                </svg>
+                <svg class="icon-eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18"/>
+                  <path d="M10.58 10.58A2.75 2.75 0 0 0 13.42 13.42"/>
+                  <path d="M9.88 5.09A9.6 9.6 0 0 1 12 4.86c6 0 9.5 7.14 9.5 7.14a16.8 16.8 0 0 1-3.16 4.19"/>
+                  <path d="M6.61 6.61A16.9 16.9 0 0 0 2.5 12s3.5 7.14 9.5 7.14a9.4 9.4 0 0 0 4.39-1.08"/>
+                </svg>
+              </button>
+            </div>
+            <p id="envelope-error" class="envelope-error" role="alert" hidden></p>
+          </div>
+
+          <p id="tap-instruction" class="tap-instruction">バラの封をタップして開く</p>
+
+          <button type="button" id="switch-to-manual-btn" class="switch-manual-btn">別の手紙を開く</button>
         </div>
 
         <!-- Input Form Card -->
